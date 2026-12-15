@@ -123,7 +123,7 @@ def check_chaos(fields):
 # (pretend dollars). Rank-ups pay 10% of a rank's floor (GOAT $1,000,000);
 # a challenge 20% of the max bet; the rest move at most a max bet.
 LEDGER_CAPS = {
-    "rankup": 100_000, "challenge": 200_000, "duel": 1_000_000,
+    "rankup": 1_000_000, "challenge": 200_000, "duel": 1_000_000,
     "heist": 1_000_000, "wheel": 1_000_000, "parlay": 1_000_000,
     "jinx": 1_000_000, "bandwagon": 1_000_000, "insurance": 1_000_000,
 }

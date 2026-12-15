@@ -85,6 +85,9 @@ def entry(amount, reason, at="2026-11-21T10:00:00Z"):
 
 def test_ledger():
     ok = [("rankup_walkOn", entry(100, "rankup")),
+          # The GOAT's rank-up is $1,000,000 (Dec 14 2026: the cap was
+          # $100,000, so it flagged a real one).
+          ("rankup_goat", entry(1000000, "rankup")),
           ("challenge_2026-47_hat", entry(20, "challenge")),
           ("duel_d1", entry(500, "duel")),
           ("heist_p1", entry(-300, "heist")),
@@ -93,7 +96,7 @@ def test_ledger():
     bad = referee.check_ledger([
         ("x1", entry(1000000, "gift")),
         ("whatever", entry(5000, "rankup")),
-        ("rankup_goat", entry(900000, "rankup")),
+        ("rankup_goat", entry(2000000, "rankup")),
     ])
     assert [b[0] for b in bad] == ["free_money"] * 3
     many = [(f"duel_{i}", entry(10, "duel")) for i in range(13)]

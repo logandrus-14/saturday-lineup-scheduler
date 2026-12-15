@@ -634,6 +634,53 @@ def fs_where(token, parent, collection_id, field, op, value):
     return docs
 
 
+def new_slip_games(token, since):
+    """The game ids on every Fumbling slip placed after [since] (the app's
+    ISO form), whoever placed it — one collection-group query, a read per
+    new slip and one when there are none. None if it fails (the index it
+    needs, firestore.indexes.json, isn't deployed yet): then the live shift
+    goes on as before.
+
+    Dec 12 2026, Logan: "Lets do the faster slip settling". A pass only
+    knew the games on slips that were open when it last ran, so a slip
+    placed after that (a live bet) waited for the hourly clock — up to an
+    hour after its game ended for its push. This tells the shift about
+    those games for a few reads, without the whole pass."""
+    url = f"{FS}/{PARENT}:runQuery"
+    body = {"structuredQuery": {
+        "from": [{"collectionId": "slips", "allDescendants": True}],
+        "select": {"fields": [{"fieldPath": "legs"}]},
+        "where": {"fieldFilter": {
+            "field": {"fieldPath": "createdAt"}, "op": "GREATER_THAN",
+            "value": {"stringValue": since}}}}}
+    try:
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode(), method="POST",
+            headers={"Authorization": f"Bearer {token}",
+                     "Content-Type": "application/json"})
+        rows = json.load(urllib.request.urlopen(req, timeout=20))
+    except Exception as e:
+        print(f"  new slips: skipped ({e})")
+        return None
+    docs = [r["document"] for r in rows if "document" in r]
+    READS["made"] += max(1, len(docs))
+    return slip_game_ids(docs)
+
+
+def slip_game_ids(docs):
+    """Every leg's gameId on these slip documents (Firestore REST form)."""
+    out = set()
+    for d in docs:
+        legs = d.get("fields", {}).get("legs", {}).get(
+            "arrayValue", {}).get("values", [])
+        for leg in legs:
+            gid = leg.get("mapValue", {}).get("fields", {}).get(
+                "gameId", {}).get("stringValue")
+            if gid:
+                out.add(gid)
+    return out
+
+
 def slots_of(lineup_doc):
     """The raw slot map off a lineup document, or {} if there isn't one."""
     return (lineup_doc or {}).get("fields", {}).get(
@@ -2891,8 +2938,9 @@ def _since(age):
             ).isoformat().replace("+00:00", "Z")
 
 
-def _push_to_player(token):
-    """How a Fumbling alert reaches one person."""
+def _push_to_player(token, data=None):
+    """How a Fumbling alert reaches one person. [data]: more for the app
+    (the weekly recap's {"open": "recap"} opens its story)."""
     import notify
 
     def send(uid, title, body):
@@ -2900,8 +2948,115 @@ def _push_to_player(token):
         for dev, _ in notify.fumbling_devices_for(
                 lambda p: fs_list(token, p), uid):
             notify.send_to_token(token, PROJECT, dev, title, body,
-                                 route="/fumbling")
+                                 route="/fumbling", data=data)
     return send
+
+
+_recaps_done = set()  # de-dupe keys this process has already settled
+
+
+def send_weekly_recaps(token, now=None):
+    """Sunday 9am where each player is: their week, in one push — see
+    weekly_recap.py. Costs nothing outside Sunday morning-to-evening
+    somewhere; then a list of players, each one's devices (for where they
+    are), and for anyone due, the week's slips and ledger. Never raises."""
+    import fumble_alerts as fa
+    import notify
+    import weekly_recap as wr
+
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if not wr.could_be_due(now):
+        return 0
+    sent = 0
+    try:
+        uids = [d["name"].rsplit("/", 1)[-1] for d in fs_list(token, "fumbling")]
+        due = {}
+        for uid in uids:
+            offset = wr.DEFAULT_OFFSET
+            for dev in fs_list(token, f"users/{uid}/devices"):
+                f = dev.get("fields", {})
+                if f.get("app", {}).get("stringValue") == "fumbling" and \
+                        "utcOffset" in f:
+                    offset = int(f["utcOffset"].get("integerValue", offset))
+            week = wr.week_due(now, offset)
+            if week is None:
+                continue
+            key = notify.dedupe_key("recap", uid, wr.iso(week[0])[:10])
+            if key in _recaps_done:
+                continue
+            if notify.already_sent(lambda p: fs_get(token, p), key):
+                _recaps_done.add(key)
+                continue
+            due[uid] = (week, key)
+        if not due:
+            return 0
+
+        cache = {}
+
+        def game_of(leg):
+            doc_id = fa.cache_doc_for(leg)
+            if doc_id not in cache:
+                fields = (fs_get(token, f"cache/{doc_id}") or {}).get(
+                    "fields", {})
+                cache[doc_id] = fa.games_in(doc_id, fields)
+            if doc_id == "futures_results":
+                return fa.future_game(leg, cache[doc_id]["__results__"])
+            return cache[doc_id].get(leg["gameId"])
+
+        def start_of(leg):
+            return (game_of(leg) or {}).get("start")
+
+        # Everyone's week, for the crew tables: slips placed up to ten days
+        # before the week began can still count in it (slipDay).
+        earliest = min(w[0] for w, _ in due.values())
+        slips_of, ledger_of = {}, {}
+        since = wr.iso(earliest - dt.timedelta(days=10))
+        for uid in uids:
+            slips_of[uid] = [fa.parse_slip(d) for d in fs_where(
+                token, f"fumbling/{uid}", "slips", "createdAt",
+                "GREATER_THAN_OR_EQUAL", {"stringValue": since})]
+            ledger_of[uid] = [
+                {k: fa._value(v) for k, v in d.get("fields", {}).items()}
+                for d in fs_where(token, f"fumbling/{uid}", "ledger", "at",
+                                  "GREATER_THAN_OR_EQUAL",
+                                  {"stringValue": wr.iso(earliest)})]
+        crews = []
+        for d in fs_list(token, "crews"):
+            f = {k: fa._value(v) for k, v in d.get("fields", {}).items()}
+            members = f.get("members") or []
+            names = f.get("names") or {}
+            crews.append((f.get("name") or "your crew",
+                          {m: names.get(m) or "Player" for m in members}))
+
+        send = _push_to_player(token, data={"open": "recap"})
+        for uid, ((frm, to), key) in due.items():
+            def numbers(u):
+                return wr.week_numbers(slips_of.get(u, []),
+                                       ledger_of.get(u, []), frm, to,
+                                       game_of, start_of)
+            net, won, lost, settled = numbers(uid)
+            _recaps_done.add(key)
+            if settled == 0:
+                # Nothing settled last week: nothing to recap. Marked, so
+                # the next look doesn't read it all again.
+                notify.record_sent(lambda p, f: _fs_patch(token, p, f), key,
+                                   "recap", uid)
+                continue
+            crew = wr.pick_crew(uid, crews)
+            table = None
+            if crew:
+                nets = {m: numbers(m)[0] for m in crew[1]}
+                table = wr.crew_place(uid, crew, nets)
+            title, body = wr.recap_text(net, won, lost, table)
+            send(uid, title, body)
+            sent += 1
+            notify.record_sent(lambda p, f: _fs_patch(token, p, f), key,
+                               "recap", uid)
+        if sent:
+            print(f"weekly recaps: {sent} sent")
+    except Exception as e:
+        print(f"weekly recaps skipped: {e}")
+    return sent
 
 
 def _sweep_due(token):

@@ -124,6 +124,11 @@ def money(v):
     return f"${v:,.2f}"
 
 
+def cash(v):
+    """Money as a push says it: "$14", "$1,500", "$95.45" — no ".00"."""
+    return f"${v:,.0f}" if round(v, 2) == round(v) else money(v)
+
+
 # Roasts for a slip that missed — Logan, Oct 10 2026: "Add the roast
 # pushes thats super funny." Picked by what happened, else by the slip's id
 # (stable, so a re-run would say the same thing).
@@ -197,20 +202,22 @@ def alert_text(slip, status, payout, game_of=None, earned=False):
     what = (" + ".join(leg_label(l) for l in legs) if len(legs) <= 3
             else f"Your {len(legs)}-leg parlay")
     # Logan, Oct 10 2026: a win is FUMBLED (it would have been real money),
-    # a loss is DODGED (lucky it wasn't).
+    # a loss is DODGED (lucky it wasn't). Dec 12 2026, "Lets do cashed and
+    # fumbled": a win CASHES, a loss is FUMBLED, as the app and watch say. Reworded Dec 12 2026 — Logan: "I
+    # am not sure i always like the wording. it feels unnatural some time":
+    # the amount up in the title, said the way a person would, the roast
+    # last as the punchline.
     if status == "won":
-        return ("Fumbled 💸",
-                f"{what} hit. +{money(payout - slip['stake'])} — would have "
-                f"been real money."
-                + (" You earned a card too: open Chaos to pick it."
+        return (f"Cashed 💸 +{cash(payout - slip['stake'])}",
+                f"{what} hit. Too bad it wasn't real money."
+                + (" You earned a card too. Open Chaos to pick it."
                    if earned else ""))
     if slip.get("free"):
-        return ("Bullet dodged 😮‍💨",
-                f"{what} missed. {roast(slip, game_of)} It was your free "
-                f"bet, so it cost nothing.")
-    return ("Bullet dodged 😮‍💨",
-            f"{what} missed. {roast(slip, game_of)} That would have cost you "
-            f"{money(slip['stake'])}.")
+        return ("Fumbled 😮‍💨",
+                f"{what} missed, but it was your free bet. "
+                f"{roast(slip, game_of)}")
+    return (f"Fumbled 😮‍💨 −{cash(slip['stake'])}",
+            f"{what} missed. {roast(slip, game_of)}")
 
 
 # ── Reading ───────────────────────────────────────────────────────────────
@@ -303,14 +310,17 @@ def games_in(doc_id, fields):
         if doc_id.startswith("slate_"):  # CFBD's own shape
             out[str(g.get("id"))] = {
                 "final": bool(g.get("completed")),
-                "home": g.get("homePoints"), "away": g.get("awayPoints")}
+                "home": g.get("homePoints"), "away": g.get("awayPoints"),
+                # When it started, for the weekly recap (slipDay).
+                "start": g.get("startDate")}
         else:  # nfl.py / nba.py / daily.py's shape
             out[g["id"]] = {
                 "final": g.get("status") == "final",
                 "home": g.get("homeScore"), "away": g.get("awayScore"),
                 # For Pro's sweat alerts.
                 "live": g.get("status") == "live",
-                "period": g.get("period"), "clock": g.get("clock")}
+                "period": g.get("period"), "clock": g.get("clock"),
+                "start": g.get("startDate")}
     return out
 
 
@@ -399,17 +409,23 @@ def leg_margin(leg, game):
 
 
 def sweat_text(slip, leg, margin):
-    """(title, body) for a leg one score from flipping."""
+    """(title, body) for a leg one score from flipping. Reworded Dec 12
+    2026 (see alert_text): a moneyline talks about the team, not "to win"."""
     what = leg_label(leg)
-    total = leg["market"] == "total"
-    if margin > 0:
-        body = (f"{what} is {'past it' if total else 'covering'} by "
-                f"{_num(margin)}, but one score flips it.")
+    team = leg["homeTeam"] if leg["home"] else leg["awayTeam"]
+    m = _num(abs(margin))
+    if leg["market"] == "moneyline":
+        body = (f"{team} up {m}. One score could flip it." if margin > 0
+                else f"{team} down {m}. One score and you're back in it."
+                if margin < 0 else f"{team} are tied. Somebody do something.")
+    elif margin > 0:
+        body = (f"{what} has {m} to spare. One score could flip it."
+                if leg["market"] == "total" else
+                f"{what} is covering by {m}. One score could flip it.")
     elif margin < 0:
-        body = (f"{what} needs {_num(-margin)} more. One score and you're "
-                f"back in it.")
+        body = f"{what} is {m} short. One score and you're back in it."
     else:
-        body = f"{what} is dead even. Somebody do something."
+        body = f"{what} is right on the number. Somebody do something."
     title = "Sweat alert" if len(slip["legs"]) == 1 else (
         f"Sweat alert · {len(slip['legs'])}-leg parlay")
     return title, body
@@ -420,9 +436,9 @@ def one_leg_text(slip, last_leg):
     for l in slip["legs"]:
         dec *= decimal_odds(l["price"])
     win = slip["stake"] * dec - slip["stake"]
-    return (f"One leg away",
-            f"Your {len(slip['legs'])}-leg parlay just needs {leg_label(last_leg)}. "
-            f"About {money(win)} on the line.")
+    return ("One leg away",
+            f"Your {len(slip['legs'])}-leg parlay is down to "
+            f"{leg_label(last_leg)}. {cash(round(win))} riding on it.")
 
 
 def pro_alerts(slip, results, game_of, prefs):

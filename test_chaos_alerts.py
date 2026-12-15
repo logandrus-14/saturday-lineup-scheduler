@@ -77,7 +77,8 @@ ca.run(fs_get, fs_list, fs_patch, send, now=now)
 check("a card played on you tells you, and only you", told[-1][0], "b")
 check("…with the card's nickname", told[-1][1], "Zane played Weather Delay "
       "on you")
-check("…and what it does", told[-1][2], "You can't place a bet for an hour.")
+check("…and what it does, and the hour to fire back", told[-1][2],
+      "You can't place a bet for an hour." + ca.FIRE_BACK)
 check("…once", ca.run(fs_get, fs_list, fs_patch, send, now=now), 0)
 
 # Oct 13 2026: a blocked card says the shield is gone, and a curse says when
@@ -109,7 +110,12 @@ check("a Pass tells the passer and the one it landed on",
 check("a Steal names the card",
       ca.play_push({"card": "Steal", "fromName": "Zane",
                     "outcome": "landed", "detail": "Mirror"})[1],
-      "They took your Mirror.")
+      "They took your Mirror." + ca.FIRE_BACK)
+check("a Flop or a blocked card has no fire-back line",
+      [ca.play_push({"card": "Freeze", "fromName": "Zane",
+                     "outcome": o, "fake": f})[1].endswith(ca.FIRE_BACK)
+       for o, f in (("landed", True), ("blocked", False))],
+      [False, False])
 check("a bandwagon is good news",
       ca.play_push({"card": "Bandwagon", "fromName": "Zane",
                     "outcome": "used"})[0],
@@ -118,7 +124,7 @@ check("a curse says the bet goes in when you open Fumbling",
       ca.play_push({"card": "Curse", "fromName": "Eric Ward",
                     "outcome": "landed"})[1],
       "A $100 bet on the day's biggest underdog goes in your slips the next "
-      "time you open Fumbling.")
+      "time you open Fumbling." + ca.FIRE_BACK)
 
 lists["crews/c1/plays"].append(doc("crews/c1/plays/p3", {
     "from": s("a"), "fromName": s("Zane"), "to": s(""), "toName": s(""),

@@ -122,8 +122,28 @@ def money(v):
     return f"${v:,.0f}"
 
 
+# You got carded (build 26): for an hour after a card lands on you, you can
+# play one back at whoever played it, and it doesn't use one of your plays
+# (domain/chaos.dart fireBackOn). Builds before 26 can't, so this goes to the
+# live scheduler only once build 26 is out.
+FIRE_BACK = " You have an hour to fire back, free."
+
+
 def play_push(p):
     """(title, body) for the target of a play, or None."""
+    out = _play_push(p)
+    if out is None:
+        return None
+    title, body = out
+    outcome = p.get("outcome")
+    if (outcome in ("landed", "heist-won", "heist-lost")
+            and not p.get("fake") and p.get("card") != "Bandwagon"):
+        body = body.rstrip() + FIRE_BACK
+    return title, body
+
+
+def _play_push(p):
+    """(title, body) for the target of a play, before the fire-back line."""
     nick, does = CARDS.get(p.get("card", ""), (p.get("card", "A card"), ""))
     who = p.get("fromName") or "Someone"
     outcome = p.get("outcome")

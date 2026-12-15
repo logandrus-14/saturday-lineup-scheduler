@@ -51,8 +51,25 @@ check("a game with a slip on it just ended",
       slips_due(FINAL, BET, set(), MONDAY, MONDAY - minutes(6)), True)
 check("…but not twice", slips_due(FINAL, BET, finals(FINAL), MONDAY,
                                   MONDAY - minutes(6)), False)
-check("…and not within five minutes",
-      slips_due(FINAL, BET, set(), MONDAY, MONDAY - minutes(4)), False)
+check("…and not within three minutes",
+      slips_due(FINAL, BET, set(), MONDAY, MONDAY - minutes(2)), False)
+check("…but three is enough",
+      slips_due(FINAL, BET, set(), MONDAY, MONDAY - minutes(3)), True)
+# Dec 12 2026: a slip placed after the last pass (a live bet) — its game
+# isn't in "open", but new_slip_games put it in "late".
+check("a live bet's game ending, placed after the last pass",
+      slips_due(FINAL, {"open": {}, "late": {"nfl1"}}, set(), MONDAY,
+                MONDAY - minutes(6)), True)
+check("…and nothing for it before new_slip_games has seen it",
+      slips_due(FINAL, {"open": {}}, set(), MONDAY, MONDAY - minutes(6)),
+      False)
+check("new slips: every leg's game",
+      uc.slip_game_ids([
+          {"fields": {"legs": {"arrayValue": {"values": [
+              {"mapValue": {"fields": {"gameId": {"stringValue": "nfl1"}}}},
+              {"mapValue": {"fields": {"gameId": {"stringValue": "nba9"}}}},
+          ]}}}},
+          {"fields": {}}]), {"nfl1", "nba9"})
 check("a game nobody bet ending costs nothing",
       slips_due([{"id": "nfl2", "status": "final"}], BET, set(), MONDAY,
                 MONDAY - minutes(6)), False)

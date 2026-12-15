@@ -53,7 +53,8 @@ def _post(url, token, body):
     return json.load(urllib.request.urlopen(req, timeout=20))
 
 
-def send_to_token(token, project, device_token, title, body, route=None):
+def send_to_token(token, project, device_token, title, body, route=None,
+                  data=None):
     """One notification to one device.
 
     Returns True if it went, False if the address is dead. A dead token is
@@ -73,6 +74,11 @@ def send_to_token(token, project, device_token, title, body, route=None):
         # Read by routeForNotification() in the app, which only follows
         # routes on its own allow-list -- never whatever arrives.
         message["message"]["data"] = {"route": route}
+    if data:
+        # More for the app to read, all strings (FCM's rule) -- e.g. the
+        # weekly recap's {"open": "recap"} (weekly_recap.py).
+        message["message"].setdefault("data", {}).update(
+            {k: str(v) for k, v in data.items()})
 
     try:
         _post(FCM.format(project=project), token, message)

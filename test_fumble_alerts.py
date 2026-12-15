@@ -97,13 +97,16 @@ check("future label", fa.leg_label(leg("future", ht="Ohio State")),
       "Ohio State")
 check("cashed text",
       fa.alert_text(slip([leg("moneyline", price=140)]), "won", 24.0),
-      ("Fumbled 💸", "BYU to win hit. +$14.00 — would have been real money."))
+      ("Cashed 💸 +$14", "BYU to win hit. Too bad it wasn't real money."))
 check("fumbled text",
       fa.alert_text(slip([leg("spread", line=-3.5), leg("total", line=50.5)],
                          stake=1500), "lost", 0.0),
-      ("Bullet dodged 😮‍💨",
+      ("Fumbled 😮‍💨 −$1,500",
        "BYU −3.5 + Over 50.5 missed. Imagine if that was real. Actually, "
-       "don't. That would have cost you $1,500.00."))
+       "don't."))
+check("cents only when there are some",
+      (fa.cash(14.0), fa.cash(95.45), fa.cash(1500)),
+      ("$14", "$95.45", "$1,500"))
 check("a near miss is rubbed in",
       fa.roast(slip([leg("spread", line=-10.5)]),
                lambda g: final),
@@ -210,7 +213,7 @@ db["cache/nfl_2026_2_5"]["fields"]["gamesJson"]["stringValue"] = json.dumps([
 ])
 sent = fa.run(fs_get, fs_list, fs_patch, lambda u, t, b: told.append((u, t, b)))
 check("a slip that settles afterwards is told, once", sent, 1)
-check("…as fumbled (a win)", told[-1][1], "Fumbled 💸")
+check("…as fumbled (a win)", told[-1][1], "Cashed 💸 +$9.09")
 sent = fa.run(fs_get, fs_list, fs_patch, lambda u, t, b: told.append((u, t, b)))
 check("…and never again", sent, 0)
 
@@ -229,14 +232,14 @@ check("…and the push says so",
                                "homeTeam": "BYU", "awayTeam": "Utah",
                                "line": 0, "price": -110}] * 4,
                      "stake": 50.0}, "won", 120.0, earned=True)[1]
-      .endswith("You earned a card too: open Chaos to pick it."), True)
+      .endswith("You earned a card too. Open Chaos to pick it."), True)
 
 # ── Bonuses (Oct 18 2026, bonuses.dart): extra profit, and a free bet ────
 boosted = {"legs": [leg("moneyline", price=100)], "stake": 100.0, "boost": 0.1}
 check("a boost adds to the profit", fa.slip_result(boosted, lambda g: final),
       ("won", 210.0))
 check("a missed free bet cost nothing",
-      "cost nothing" in fa.alert_text(
+      "your free bet" in fa.alert_text(
           {"legs": [leg("moneyline")], "stake": 25.0, "free": True},
           "lost", 0.0)[1], True)
 
@@ -260,8 +263,11 @@ check("sweat: soccer from the 75th minute",
       fa.is_late("soc1", {"live": True, "period": 2, "clock": "78'"}), True)
 check("sweat: soccer not at 60'",
       fa.is_late("soc1", {"live": True, "period": 2, "clock": "60'"}), False)
-check("sweat words: needs it",
-      "needs 1.5" in fa.sweat_text(one, spread, -1.5)[1], True)
+check("sweat words: short of it",
+      "1.5 short" in fa.sweat_text(one, spread, -1.5)[1], True)
+check("sweat words: a moneyline talks about the team",
+      fa.sweat_text(one, leg("moneyline"), 3)[1],
+      "BYU up 3. One score could flip it.")
 two = {"id": "p1", "stake": 10.0,
        "legs": [dict(leg("moneyline"), gameId="nba1"), dict(spread)]}
 check("one leg away: a parlay with one leg left",

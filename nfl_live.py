@@ -50,7 +50,8 @@ import time
 
 from fumble_alerts import is_late  # noqa: E402
 from update_cache import (  # noqa: E402
-    READS, access_token, notify_cards, notify_slips,
+    READS, access_token, new_slip_games, notify_cards, notify_slips,
+    send_weekly_recaps,
     update_fumbling_activities, write_daily_cache,
     write_nba_cache, write_nfl_cache)
 
@@ -74,10 +75,17 @@ NEXT_EVERY = dt.timedelta(minutes=30)
 # games (live_refresh.py's), and slips placed since the last pass.
 SLIPS_EVERY = dt.timedelta(hours=1)
 SLIPS_EVERY_SATURDAY = dt.timedelta(minutes=30)  # for those college games
-SLIPS_SOONEST = dt.timedelta(minutes=5)
+SLIPS_SOONEST = dt.timedelta(minutes=3)
+# Slips placed since the last pass (new_slip_games, Dec 12 2026): looked for
+# this often while a game is on, so a live bet's game is watched too and
+# its push goes out minutes after the final, not on the hourly clock.
+NEW_SLIPS_EVERY = dt.timedelta(minutes=2)
 SWEAT_EVERY = dt.timedelta(minutes=10)  # Pro's sweat alerts, late in a game
 # Cards played on you need no slips read, so they keep their own clock.
 CARDS_EVERY = dt.timedelta(minutes=10)
+# The Sunday-morning weekly recap (weekly_recap.py): looked for this often;
+# outside Sunday it costs nothing.
+RECAP_EVERY = dt.timedelta(minutes=15)
 MAX_MISSES = 5  # consecutive ticks that wrote nothing
 
 
@@ -153,7 +161,10 @@ def slips_due(games, watch, passed_finals, now, last):
         return True
     if since < SLIPS_SOONEST:
         return False
-    if (finals(games) - passed_finals) & set(watch.get("open") or ()):
+    # The games on slips the last pass saw open, and on slips placed since
+    # ("late", new_slip_games).
+    watched = set(watch.get("open") or ()) | set(watch.get("late") or ())
+    if (finals(games) - passed_finals) & watched:
         return True
     if since < SWEAT_EVERY:
         return False
@@ -190,6 +201,8 @@ def _shift():
     next_cached = dt.datetime.fromtimestamp(0, dt.timezone.utc)
     slips_checked = cards_checked = next_cached
     watch, passed_finals = {}, set()
+    new_checked = None  # when slips placed since were last looked for
+    recap_checked = next_cached
     misses = 0
     print(f"NFL/NBA shift start {started:%Y-%m-%d %H:%M}Z")
 
@@ -233,6 +246,19 @@ def _shift():
             watch = notify_slips(token)  # never raises
             passed_finals = finals(games)
             slips_checked = now
+        # After the pass, so the first tick of a shift (whose pass reads
+        # everything anyway) never asks for every slip ever placed.
+        if any(g.get("status") == "live" for g in games) and (
+                new_checked is None or now - new_checked >= NEW_SLIPS_EVERY):
+            since = (new_checked or slips_checked)
+            late = new_slip_games(
+                token, since.isoformat().replace("+00:00", "Z"))
+            if late is not None:
+                watch.setdefault("late", set()).update(late)
+                new_checked = now
+        if now - recap_checked >= RECAP_EVERY:
+            send_weekly_recaps(token, now)  # never raises
+            recap_checked = now
         if now - cards_checked >= CARDS_EVERY:
             notify_cards(token)  # never raises
             cards_checked = now
