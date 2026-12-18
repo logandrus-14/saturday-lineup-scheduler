@@ -36,6 +36,8 @@ from scoring import (SLOT_POINTS, apply_scoreboard,  # noqa: E402
                      blank_slot_deadline, build_slate, carry_live_forward,
                      cfbd_week_for, fbs_only, games_in_app_week,
                      week_zero_ends_at)
+# Module level too, for the same reason (Dec 18 2026).
+import futures_settle  # noqa: E402
 
 PROJECT = "saturday-lineup"
 CFBD = "https://api.collegefootballdata.com"
@@ -3286,6 +3288,9 @@ def write_futures_cache(token, season):
     """
     import futures
 
+    # Markets that just vanished from ESPN, i.e. were decided:
+    # futures_settle.py finds who won them.
+    gone = {}
     for league in ("ncaaf", "nfl", "nba"):
         try:
             doc = fs_get(token, f"cache/futures_{league}") or {}
@@ -3303,6 +3308,9 @@ def write_futures_cache(token, season):
             if not data["markets"]:
                 print(f"futures {league}: none listed — kept the last copy")
                 continue
+            for mid, name in futures_settle.dropped(
+                    json.loads(raw) if raw else None, data).items():
+                gone[f"{league}:{mid}"] = {"name": name, "season": lseason}
             now = (dt.datetime.now(dt.timezone.utc)
                    .isoformat().replace("+00:00", "Z"))
             req = urllib.request.Request(
@@ -3317,6 +3325,39 @@ def write_futures_cache(token, season):
             print(f"cached futures {league}: {len(data['markets'])} markets")
         except Exception as e:
             print(f"futures {league} skipped: {e}")
+    settle_futures(token, gone)
+
+
+def settle_futures(token, gone, now=None, get=None):
+    """Put [gone] on the waiting list and settle what can be — see
+    futures_settle.py. Never raises. Reads cache/futures_results once,
+    writes it only when something changed, and only its two fields.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    try:
+        fields = (fs_get(token, "cache/futures_results") or {}).get(
+            "fields", {})
+        results = json.loads(fields.get("json", {}).get("stringValue") or "{}")
+        pending = json.loads(
+            fields.get("pending", {}).get("stringValue") or "{}")
+        added = False
+        stamp = now.isoformat().replace("+00:00", "Z")
+        for key, p in gone.items():
+            if key not in results and key not in pending:
+                pending[key] = {**p, "since": stamp}
+                added = True
+                print(f"futures {key} ({p['name']}) decided — waiting to settle")
+        if not pending and not added:
+            return
+        results, pending, changed = futures_settle.settle(
+            results, pending, now, **({"get": get} if get else {}))
+        if changed or added:
+            _fs_patch(token, "cache/futures_results", {
+                "json": {"stringValue": json.dumps(results)},
+                "pending": {"stringValue": json.dumps(pending)},
+            }, mask=["json", "pending"])
+    except Exception as e:
+        print(f"futures settle skipped: {e}")
 
 
 FUTURES_EVERY = dt.timedelta(hours=6)
