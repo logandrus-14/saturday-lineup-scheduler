@@ -43,8 +43,9 @@ from update_cache import (  # noqa: E402
     record_run, send_notifications, write_boards, write_global_standings,
     written,
 )
-from scoring import (apply_scoreboard, carry_live_forward,  # noqa: E402
-                     cfbd_week_for, fbs_only, games_in_app_week, build_slate)
+from scoring import (apply_scoreboard, as_bowl_week,  # noqa: E402
+                     carry_live_forward, cfbd_query_for, cfbd_week_for,
+                     fbs_only, games_in_app_week, build_slate)
 
 # Stop before GitHub's 6h job limit so the shift ends cleanly rather than
 # being killed mid-write.
@@ -267,11 +268,13 @@ def main():
 
     season = current_season()
     week = current_week(cfbd, season)
+    # Bowl season is CFBD's postseason week 1 — see scoring.BOWL_WEEK.
+    cfbd_wk, season_type = cfbd_query_for(week, opening_week_split_on())
     lines = cached_lines(token, season, week)
     if not lines:
         try:
-            lines = cfbd_get("/lines", cfbd, year=season, week=week,
-                             seasonType="regular")
+            lines = cfbd_get("/lines", cfbd, year=season, week=cfbd_wk,
+                             seasonType=season_type)
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 raise QuotaExhausted() from e
@@ -342,12 +345,10 @@ def main():
                 time.sleep(LIVE_INTERVAL)
                 continue
         try:
-            games = fbs_only(
-                cfbd_get("/games", cfbd, year=season,
-                         week=(cfbd_week_for(week)
-                               if opening_week_split_on() else week),
-                         seasonType="regular", division="fbs",
-                         classification="fbs"))
+            games = as_bowl_week(fbs_only(
+                cfbd_get("/games", cfbd, year=season, week=cfbd_wk,
+                         seasonType=season_type, division="fbs",
+                         classification="fbs")))
             # THE SCORES COME FROM /scoreboard, NOT /games — see
             # scoring.apply_scoreboard. One extra call a tick, and without
             # it there are no live scores anywhere in the app. Never worth
@@ -438,7 +439,8 @@ def main():
         # failed write leaves the previous slate in place, which is the same
         # outcome as a skipped tick and is what the cache is for.
         try:
-            if opening_week_split_on() and cfbd_week_for(week) == 1:
+            if (opening_week_split_on() and cfbd_week_for(week) == 1
+                    and season_type == "regular"):
                 for app_week in (0, 1):
                     write_slate(token, season, app_week,
                                 games_in_app_week(season, app_week, games),

@@ -118,6 +118,44 @@ def cfbd_week_for(app_week):
     return 1 if app_week == 0 else app_week
 
 
+# ── Bowl season: one long week ─────────────────────────────────────────────
+#
+# Logan, Dec 18 2026: the bowls and the playoff are ONE lineup, the season's
+# final week, counted like any other ("Counts as the final week"), picked
+# from every bowl and playoff game ("Every bowl + the playoff").
+#
+# CFBD files the whole postseason as seasonType "postseason", week 1 — Dec 12
+# to late January in one bucket. The app calls it week BOWL_WEEK, the week
+# after 2026's last regular week (15, Army-Navy). Every postseason game is
+# re-stamped with that week before it is cached, so the slate doc is
+# `slate_{season}_16` and Fumbling (which finds a college game's doc from
+# its week) finds it there too.
+#
+# ⚠️ A FIXED NUMBER, ON PURPOSE. If a future CFBD calendar ever has a
+# regular week 16, raise this AND bowlWeek in season_weeks.dart together,
+# before that season starts. MIRRORS lib/core/utils/season_weeks.dart.
+BOWL_WEEK = 16
+
+
+def cfbd_query_for(app_week, split_on=True):
+    """The CFBD (week, seasonType) to ask for, given an app week."""
+    if app_week == BOWL_WEEK:
+        return 1, "postseason"
+    return (cfbd_week_for(app_week) if split_on else app_week), "regular"
+
+
+def is_postseason(game):
+    """Whether a game (raw CFBD or a build_slate dict) is a bowl/playoff."""
+    return (game.get("seasonType") == "postseason"
+            or bool(game.get("postseason")))
+
+
+def as_bowl_week(games_raw):
+    """Postseason games re-stamped with the app's bowl week (copies)."""
+    return [dict(g, week=BOWL_WEEK) if is_postseason(g) else g
+            for g in games_raw or []]
+
+
 def _kickoff(raw):
     value = raw.get("startDate") or raw.get("start_date")
     if not value:
@@ -292,6 +330,11 @@ def build_slate(games_raw, lines_raw):
     The de-dupe matters for scoring, not just display: preseason data can
     list a team in two games, and keeping both would let one pick be scored
     against the wrong game.
+
+    **EXCEPT IN BOWL SEASON.** A playoff team really does play up to four
+    times in the one long week, and de-duping would drop its quarterfinal,
+    semifinal and title game. Postseason games are never placeholders for
+    each other, so they are all kept.
     """
     lines_by_id = {}
     for line in lines_raw or []:
@@ -312,12 +355,16 @@ def build_slate(games_raw, lines_raw):
             "homeScore": raw.get("homePoints"),
             "awayScore": raw.get("awayPoints"),
             "status": parse_status(raw),
+            "postseason": is_postseason(raw),
         })
 
     games.sort(key=lambda g: g["startDate"] or "")
 
     seen, deduped = set(), []
     for game in games:
+        if game["postseason"]:
+            deduped.append(game)
+            continue
         if game["homeTeam"] in seen or game["awayTeam"] in seen:
             continue
         seen.add(game["homeTeam"])
@@ -432,12 +479,20 @@ def blank_slot_deadline(games):
     a 5pm game could still fill them. The charge disappears the moment
     they fill the slot. It reads as "you are losing these", which is true.
 
-    A week with no Saturday game at all (bowl season) falls back to its last
-    kickoff, when nothing can be filled any more. Null for an empty slate.
+    A week with no Saturday game at all falls back to its last kickoff, when
+    nothing can be filled any more. Null for an empty slate.
+
+    **BOWL SEASON is always the last kickoff** (Dec 18 2026). It is one week
+    a month long: charging at its first Saturday would put everybody at -28
+    on Dec 19 with a month of games still to pick. A slot is charged only
+    once no game is left to fill it with. The deadline can move later as
+    playoff games are added, which only ever takes a charge away.
     """
     kicks = _kickoffs(games)
     if not kicks:
         return None
+    if any(is_postseason(g) for g in games or []):
+        return max(kicks)
     saturdays = [k for k in kicks
                  if (k + _SATURDAY_OFFSET).weekday() == _SATURDAY]
     return min(saturdays) if saturdays else max(kicks)

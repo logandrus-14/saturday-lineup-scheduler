@@ -32,10 +32,10 @@ import urllib.request
 #
 # Up here it fails at import instead of at the moment of sending, and
 # test_notification_flags.py asserts it is present.
-from scoring import (SLOT_POINTS, apply_scoreboard,  # noqa: E402
-                     blank_slot_deadline, build_slate, carry_live_forward,
-                     cfbd_week_for, fbs_only, games_in_app_week,
-                     week_zero_ends_at)
+from scoring import (BOWL_WEEK, SLOT_POINTS, apply_scoreboard,  # noqa: E402
+                     as_bowl_week, blank_slot_deadline, build_slate,
+                     carry_live_forward, cfbd_query_for, cfbd_week_for,
+                     fbs_only, games_in_app_week, week_zero_ends_at)
 # Module level too, for the same reason (Dec 18 2026).
 import futures_settle  # noqa: E402
 
@@ -246,6 +246,12 @@ def current_week(key, season):
                 if cfbd_wk != 1 or not opening_week_split_on():
                     return cfbd_wk
                 return 0 if now < week_zero_ends_at(season) else 1
+        # Past every regular week: bowl season, ONE week until next season
+        # (scoring.BOWL_WEEK). Only once CFBD lists the postseason, so a
+        # calendar fetched before it is published still reads the last
+        # regular week, as it always has.
+        if any(w.get("seasonType") == "postseason" for w in cal):
+            return BOWL_WEEK
         if regular:
             return int(regular[-1]["week"])
     except Exception:
@@ -3439,14 +3445,15 @@ def main():
     # ASK CFBD FOR ITS WEEK, NOT OURS. Weeks 0 and 1 are both cut out of
     # CFBD's week 1, so both are fetched with one pair of calls and split
     # afterwards — the split costs no extra quota.
-    cfbd_wk = cfbd_week_for(week) if SPLIT_OPENING_WEEK else week
+    # Bowl season is CFBD's postseason week 1 — see scoring.BOWL_WEEK.
+    cfbd_wk, season_type = cfbd_query_for(week, SPLIT_OPENING_WEEK)
     try:
         # BOTH filter names, then filter again on what came back. CFBD
         # renamed `division` to `classification` and ignored the old one
         # silently — see scoring.fbs_only for what that cost.
-        games = fbs_only(cfbd_get("/games", cfbd, year=season, week=cfbd_wk,
-                                  seasonType="regular", division="fbs",
-                                  classification="fbs"))
+        games = as_bowl_week(fbs_only(cfbd_get(
+            "/games", cfbd, year=season, week=cfbd_wk,
+            seasonType=season_type, division="fbs", classification="fbs")))
         # Live scores live on /scoreboard, not /games — see
         # scoring.apply_scoreboard for what that cost on opening day.
         scoreboard_ok = True
@@ -3462,13 +3469,14 @@ def main():
         # would otherwise regress whatever is already published — which is
         # how seventeen live games went blank at once on Sep 5 2026. See
         # scoring.carry_live_forward.
-        games = carry_live_forward(games, cached_games(token, season,
-                                                       [0, 1] if cfbd_wk == 1
-                                                       else [week]))
+        games = carry_live_forward(games, cached_games(
+            token, season,
+            [0, 1] if (cfbd_wk == 1 and season_type == "regular")
+            else [week]))
         if not scoreboard_ok:
             print("  live scores held at their last known values")
         lines = cfbd_get("/lines", cfbd, year=season, week=cfbd_wk,
-                         seasonType="regular")
+                         seasonType=season_type)
     except urllib.error.HTTPError as e:
         if e.code == 429:
             raise QuotaExhausted() from e
@@ -3487,7 +3495,7 @@ def main():
     # scores would depend on the last run landing inside that gap. Two
     # Firestore writes are cheaper than that risk, and cost no CFBD calls.
     split = opening_week_split_on()
-    if cfbd_wk == 1:
+    if cfbd_wk == 1 and season_type == "regular":
         # Both slates either way. What differs is what week 1 CONTAINS:
         # split, it is Labor Day only; transitional, it stays the combined
         # slate every installed build is already reading.
@@ -3526,10 +3534,16 @@ def main():
         print(f"calendar cache skipped: {e}")
 
     try:
-        write_json_cache(
-            token, f"rankings_{season}_{week}",
-            cfbd_get("/rankings", cfbd, year=season, week=cfbd_wk,
-                     seasonType="regular"))
+        # Bowl season shows the last poll before the bowls: CFBD's
+        # postseason poll only arrives after the title game.
+        polls = (cfbd_get("/rankings", cfbd, year=season,
+                          seasonType="regular")
+                 if week == BOWL_WEEK else
+                 cfbd_get("/rankings", cfbd, year=season, week=cfbd_wk,
+                          seasonType="regular"))
+        if week == BOWL_WEEK and polls:
+            polls = [max(polls, key=lambda r: int(r.get("week") or 0))]
+        write_json_cache(token, f"rankings_{season}_{week}", polls)
         print(f"cached rankings_{season}_{week}")
     except Exception as e:
         print(f"rankings cache skipped: {e}")
